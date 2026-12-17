@@ -69,6 +69,37 @@ def make_embed(guild_id: int, day: str, title: str, blocks=None):
     return e
 
 
+def play_view(guild_id: int, rows):
+    """Link buttons ("Play Krillion") for the games on this board, or None."""
+    links = dict(parsers.GAME_LINKS)
+    for g in db.custom_games(guild_id):
+        if g.get("url"):
+            links[g["name"]] = g["url"]
+    games = sorted({r["game"] for r in rows if links.get(r["game"])})[:25]
+    if not games:
+        return None
+    view = discord.ui.View(timeout=None)
+    for i, name in enumerate(games):
+        view.add_item(discord.ui.Button(label=f"Play {name}"[:80], url=links[name],
+                                        style=discord.ButtonStyle.link, row=i // 5))
+    return view
+
+
+def board(guild_id: int, day: str, title: str, rows=None, blocks=None) -> dict:
+    """Message pieces for a leaderboard: the embed, plus Play buttons when there are links."""
+    rows = db.day_scores(guild_id, day) if rows is None else rows
+    out = {"embed": make_embed(guild_id, day, title, blocks if blocks is not None
+                               else leaderboard.build(rows))}
+    view = play_view(guild_id, rows)
+    if view:
+        out["view"] = view
+    return out
+
+
+def valid_url(url: str) -> bool:
+    return url.startswith(("https://", "http://")) and " " not in url and len(url) <= 512
+
+
 # ---------- Capturing scores ----------
 
 async def capture(msg: discord.Message, react: bool = True):
@@ -259,8 +290,7 @@ async def today(inter: discord.Interaction, private: bool = False):
         return
     day = pacific_day(discord.utils.utcnow())
     await inter.response.send_message(
-        embed=make_embed(inter.guild_id, day, f"🏆 Today's leaderboard · {day}"),
-        ephemeral=private)
+        **board(inter.guild_id, day, f"🏆 Today's leaderboard · {day}"), ephemeral=private)
 
 
 @summary.command(description="See yesterday's final standings")
@@ -270,8 +300,7 @@ async def yesterday(inter: discord.Interaction, private: bool = False):
         return
     day = days_ago(1)
     await inter.response.send_message(
-        embed=make_embed(inter.guild_id, day, f"📜 Final results · {day}"),
-        ephemeral=private)
+        **board(inter.guild_id, day, f"📜 Final results · {day}"), ephemeral=private)
 
 
 @summary.command(description="See standings for any day in the past week")
@@ -282,7 +311,7 @@ async def day(inter: discord.Interaction, days_ago: app_commands.Range[int, 0, K
         return
     d = globals()["days_ago"](days_ago)
     await inter.response.send_message(
-        embed=make_embed(inter.guild_id, d, f"📅 Leaderboard · {d}"), ephemeral=private)
+        **board(inter.guild_id, d, f"📅 Leaderboard · {d}"), ephemeral=private)
 
 
 @summary.command(description="This week's standings: daily wins and average score per game")
@@ -291,10 +320,10 @@ async def week(inter: discord.Interaction, private: bool = False):
     if not await in_game_channel(inter):
         return
     start, end = days_ago(KEEP_DAYS - 1), days_ago(0)
-    blocks = leaderboard.build_week(db.range_scores(inter.guild_id, start, end))
+    rows = db.range_scores(inter.guild_id, start, end)
     await inter.response.send_message(
-        embed=make_embed(inter.guild_id, end, f"🗓️ Last 7 days · {start} → {end}", blocks),
-        ephemeral=private)
+        **board(inter.guild_id, end, f"🗓️ Last 7 days · {start} → {end}", rows,
+                leaderboard.build_week(rows)), ephemeral=private)
 
 
 @summary.command(description="List the games this server tracks")
@@ -313,6 +342,31 @@ async def addgame(inter: discord.Interaction):
     if not await in_game_channel(inter):
         return
     await inter.response.send_modal(AddGameModal())
+
+
+@summary.command(description="Set or change the Play link for a game someone added")
+@app_commands.describe(name="The added game's name", url="Where to play it (leave empty to remove)")
+async def setlink(inter: discord.Interaction, name: str, url: str = ""):
+    if not await in_game_channel(inter):
+        return
+    url = url.strip()
+    if name.lower() in parsers.BUILTIN_NAMES:
+        return await inter.response.send_message(
+            "Built-in games already have their links.", ephemeral=True)
+    game = next((g for g in db.custom_games(inter.guild_id)
+                 if g["name"].lower() == name.lower()), None)
+    if not game:
+        return await inter.response.send_message("No added game by that name here.", ephemeral=True)
+    if game["created_by"] != inter.user.id and not inter.permissions.manage_messages:
+        return await inter.response.send_message(
+            "Only the person who added it (or a moderator) can change its link.", ephemeral=True)
+    if url and not valid_url(url):
+        return await inter.response.send_message(
+            "That link doesn't look right. It should start with https://", ephemeral=True)
+    db.set_custom_url(inter.guild_id, game["name"], url or None)
+    msg = (f"**{game['name']}** now gets a Play button: {url}" if url
+           else f"Removed the Play link for **{game['name']}**.")
+    await inter.response.send_message(msg, ephemeral=True)
 
 
 @summary.command(description="Remove a game someone added")
@@ -336,9 +390,15 @@ class AddGameModal(discord.ui.Modal, title="Add a game"):
     name = discord.ui.TextInput(label="Game name", max_length=40, placeholder="e.g. Connections")
     sample = discord.ui.TextInput(label="Paste one shared result", style=discord.TextStyle.paragraph,
                                   max_length=1000)
+    link = discord.ui.TextInput(label="Link to play it (optional)", required=False, max_length=512,
+                                placeholder="https://…")
 
     async def on_submit(self, inter: discord.Interaction):
         name, sample = self.name.value.strip(), self.sample.value
+        url = (self.link.value or "").strip() or None
+        if url and not valid_url(url):
+            return await inter.response.send_message(
+                "That link doesn't look right. It should start with https://", ephemeral=True)
         if parsers.parse_builtin(sample):
             return await inter.response.send_message("That game is already built in. Just paste away!",
                                                      ephemeral=True)
@@ -350,7 +410,7 @@ class AddGameModal(discord.ui.Modal, title="Add a game"):
         nums = parsers.numbers_with_context(sample)
         if not nums:
             return await inter.response.send_message("I couldn't find a score in that paste.", ephemeral=True)
-        view = MapView(inter.user.id, name, prefix, sample, nums)
+        view = MapView(inter.user.id, name, prefix, sample, nums, url)
         await inter.response.send_message(
             f"Results starting with **{prefix}** will count as **{name}**.\n"
             "Pick which number is the puzzle #, which is the score, and how to rank:",
@@ -358,9 +418,10 @@ class AddGameModal(discord.ui.Modal, title="Add a game"):
 
 
 class MapView(discord.ui.View):
-    def __init__(self, user_id, name, prefix, sample, nums):
+    def __init__(self, user_id, name, prefix, sample, nums, url=None):
         super().__init__(timeout=600)
         self.user_id, self.name, self.prefix, self.sample = user_id, name, prefix, sample
+        self.url = url
         self.puzzle_idx, self.score_idx, self.higher = None, None, True
         opts = [discord.SelectOption(label=f"{v}", description=ctx[:100], value=str(i))
                 for i, (v, ctx) in enumerate(nums[:24])]
@@ -394,7 +455,7 @@ class MapView(discord.ui.View):
                     score_idx=self.score_idx, higher_is_better=self.higher)
         test = parsers.parse_custom(self.sample, game)
         db.add_custom(inter.guild_id, self.name, self.prefix, self.puzzle_idx,
-                      self.score_idx, self.higher, self.user_id)
+                      self.score_idx, self.higher, self.user_id, self.url)
         self.stop()
         await inter.response.edit_message(
             content=f"✅ **{self.name}** added. Your sample reads as "
@@ -415,7 +476,7 @@ async def midnight_recap():
         ch = client.get_channel(post_id)
         if ch:
             try:
-                await ch.send(embed=make_embed(guild_id, day, f"🌙 Daily recap · {day}"))
+                await ch.send(**board(guild_id, day, f"🌙 Daily recap · {day}"))
             except discord.HTTPException:
                 pass
 

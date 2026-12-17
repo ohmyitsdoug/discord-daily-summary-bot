@@ -46,6 +46,10 @@ class DB:
         self.c = sqlite3.connect(path)
         self.c.row_factory = sqlite3.Row
         self.c.executescript(SCHEMA)
+        # url on added games (added later): where to play, for the Play buttons.
+        if "url" not in [r[1] for r in self.c.execute("PRAGMA table_info(custom_games)")]:
+            self.c.execute("ALTER TABLE custom_games ADD COLUMN url TEXT")
+            self.c.commit()
         # posted_day = the Pacific date a score was posted (added later; older rows copy `day`).
         cols = [r[1] for r in self.c.execute("PRAGMA table_info(scores)")]
         if "posted_day" not in cols:
@@ -154,10 +158,20 @@ class DB:
         return [dict(r) for r in self.c.execute(
             "SELECT * FROM custom_games WHERE channel_id=?", (channel_id,))]
 
-    def add_custom(self, channel_id, name, prefix, puzzle_idx, score_idx, higher, user_id):
-        self.c.execute("INSERT OR REPLACE INTO custom_games VALUES (?,?,?,?,?,?,?)",
-                       (channel_id, name, prefix, puzzle_idx, score_idx, int(higher), user_id))
+    def add_custom(self, channel_id, name, prefix, puzzle_idx, score_idx, higher, user_id, url=None):
+        self.c.execute("""INSERT OR REPLACE INTO custom_games
+                            (channel_id, name, prefix, puzzle_idx, score_idx, higher_is_better,
+                             created_by, url)
+                          VALUES (?,?,?,?,?,?,?,?)""",
+                       (channel_id, name, prefix, puzzle_idx, score_idx, int(higher), user_id, url))
         self.c.commit()
+
+    def set_custom_url(self, channel_id, name, url):
+        cur = self.c.execute(
+            "UPDATE custom_games SET url=? WHERE channel_id=? AND lower(name)=lower(?)",
+            (url, channel_id, name))
+        self.c.commit()
+        return cur.rowcount
 
     def remove_custom(self, channel_id, name):
         cur = self.c.execute("DELETE FROM custom_games WHERE channel_id=? AND lower(name)=lower(?)",

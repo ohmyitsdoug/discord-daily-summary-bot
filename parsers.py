@@ -83,6 +83,16 @@ def resolve_day(label: str, posted: str) -> str:
     return _dt.date(year, month, int(day)).isoformat()
 
 
+# Where to play each built-in game (shown as Play buttons under leaderboards).
+GAME_LINKS = {
+    "Krillion": "https://krillion.io",
+    "Alphablitz": "https://alphablitz.online",
+    "Daily Banana": "https://dailybanana.io",
+    "Wordle": "https://www.nytimes.com/games/wordle/index.html",
+    "Dialed": "https://dialed.gg/color",
+}
+
+
 BUILTINS = [parse_krillion, parse_alphablitz, parse_daily_banana, parse_wordle, parse_dialed]
 BUILTIN_NAMES = {"krillion", "alphablitz", "daily banana", "wordle", "dialed"}
 
