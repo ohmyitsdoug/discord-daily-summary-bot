@@ -5,6 +5,7 @@ keeps one leaderboard per server, and posts everything (command replies
 and the midnight Pacific recap) in that server's one post channel.
 """
 import datetime as dt
+import re
 import os
 from zoneinfo import ZoneInfo
 
@@ -399,6 +400,11 @@ class AddGameModal(discord.ui.Modal, title="Add a game"):
         if url and not valid_url(url):
             return await inter.response.send_message(
                 "That link doesn't look right. It should start with https://", ephemeral=True)
+        if not url:
+            # No link typed: use the first link in the pasted result, if it has one.
+            found = re.search(r"https?://[^\s<>()]+", sample)
+            if found and valid_url(found[0].rstrip(".,!?")):
+                url = found[0].rstrip(".,!?")
         if parsers.parse_builtin(sample):
             return await inter.response.send_message("That game is already built in. Just paste away!",
                                                      ephemeral=True)
@@ -457,9 +463,12 @@ class MapView(discord.ui.View):
         db.add_custom(inter.guild_id, self.name, self.prefix, self.puzzle_idx,
                       self.score_idx, self.higher, self.user_id, self.url)
         self.stop()
+        link_note = (f" Its Play button links to {self.url}." if self.url else
+                     " Add a Play button link anytime with `/dgs setlink`.")
         await inter.response.edit_message(
             content=f"✅ **{self.name}** added. Your sample reads as "
-                    f"score **{test.display}**. New pastes will show up in /dgs today.",
+                    f"score **{test.display}**. New pastes will show up in /dgs today."
+                    + link_note,
             view=None)
 
 
